@@ -1,0 +1,46 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# sharp = Next.js image-optimization native module (libvips). Trusted; allow its install script.
+allowBuilds:
+  sharp: true
+
+# --- Supply-chain hardening (see CLAUDE.md "Security baseline") ---
+# trustPolicy: no-downgrade is intentionally NOT set. It produces false positives on legitimate,
+# ubiquitous packages whose maintainers publish provenance inconsistently across versions (e.g.
+# chokidar@4.0.3, pulled by @nestjs/cli) and blocks the install. blockExoticSubdeps + the
+# release-age quarantine below already provide meaningful protection. Revisit once upstream
+# provenance coverage is more consistent.
+blockExoticSubdeps: true
+# Release-age quarantine is configured via .npmrc (min-release-age=7), NOT via an explicit
+# `minimumReleaseAge` key here, on purpose: the explicit key turns on STRICT lockfile
+# verification, which rejects this week's freshly published toolchain + ALL its transitive deps
+# (an unbounded list). With the .npmrc setting pnpm still quarantines new packages but records
+# the vetted versions it lets through below (auto-managed on install).
+# ponytail: set `minimumReleaseAgeStrict: true` to make the quarantine blocking once the pinned
+# toolchain has aged past the 7-day window.
+minimumReleaseAgeExclude:
+  - '@commitlint/cli@21.2.0'
+  - '@commitlint/config-conventional@21.2.0'
+  - '@commitlint/config-validator@21.2.0'
+  - '@commitlint/ensure@21.2.0'
+  - '@commitlint/format@21.2.0'
+  - '@commitlint/is-ignored@21.2.0'
+  - '@commitlint/lint@21.2.0'
+  - '@commitlint/load@21.2.0'
+  - '@commitlint/message@21.2.0'
+  - '@commitlint/parse@21.2.0'
+  - '@commitlint/read@21.2.0'
+  - '@commitlint/resolve-extends@21.2.0'
+  - '@commitlint/rules@21.2.0'
+  - '@commitlint/top-level@21.2.0'
+  - '@commitlint/types@21.2.0'
+  - '@turbo/darwin-64@2.10.2'
+  - '@turbo/darwin-arm64@2.10.2'
+  - '@turbo/linux-64@2.10.2'
+  - '@turbo/linux-arm64@2.10.2'
+  - '@turbo/windows-64@2.10.2'
+  - '@turbo/windows-arm64@2.10.2'
+  - prettier@3.9.4
+  - turbo@2.10.2

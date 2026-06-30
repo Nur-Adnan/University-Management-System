@@ -1,0 +1,9 @@
+pnpm exec lint-staged
+
+# Secret scan on staged changes. Skips with a notice if gitleaks isn't installed locally
+# (CI enforces it regardless). Install: https://github.com/gitleaks/gitleaks
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --no-banner
+else
+  echo "gitleaks not found — skipping local secret scan (still enforced in CI)."
+fi

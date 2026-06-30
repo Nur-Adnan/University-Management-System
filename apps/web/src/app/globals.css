@@ -1,0 +1,3 @@
+/* Tailwind v4 must be imported before HeroUI styles (HeroUI v3 ships precompiled styles). */
+@import 'tailwindcss';
+@import '@heroui/styles';
