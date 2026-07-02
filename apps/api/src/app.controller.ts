@@ -1,10 +1,12 @@
 import { Controller, Get } from '@nestjs/common';
 import type { HealthResponse } from '@ums/shared';
+import { Public } from './iam/auth/public.decorator';
 
 @Controller()
 export class AppController {
   private readonly startedAt = Date.now();
 
+  @Public()
   @Get('health')
   getHealth(): HealthResponse {
     return {

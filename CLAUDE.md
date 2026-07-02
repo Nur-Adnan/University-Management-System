@@ -188,9 +188,191 @@ A module PR is **Done** only when **all** of these pass:
 - **Task runner:** Turborepo. Root scripts (`dev`/`build`/`test`/`typecheck`) fan out via Turbo;
   `lint`/`format` run at the root directly. `build`/`typecheck`/`test` depend on `^build` so
   `@ums/shared` (a tsc-built CommonJS package) is compiled before its consumers.
-- **TS configs** extend `packages/config/tsconfig/base.json`. API: CommonJS + decorator metadata.
-  Web: bundler resolution + JSX. Shared: CommonJS lib emitted to `dist`.
+- **TS configs** extend `packages/config/tsconfig/base.json`. API: `module`/`moduleResolution`
+  `node16` + decorator metadata (node16 reads modern `exports`-map types like `@casl/ability`; it
+  does **not** impose the `.js`-extension tax because the API emits CommonJS). Web: bundler
+  resolution + JSX. Shared: CommonJS lib (node10 resolution) emitted to `dist`.
 - **Lint:** one flat `eslint.config.mjs` at the root (`@eslint/js` + `typescript-eslint` recommended
   - Prettier). Framework-specific rules can be layered later.
 - **Versions are pinned exactly** (no `^`). When bumping, update `minimumReleaseAgeExclude` if the new
   version is younger than the quarantine window, and verify the whole `pnpm build` still passes.
+- **ESM-only deps from CommonJS:** `jose` is ESM-only; the API loads it via a dynamic
+  `import('jose')` (typed structurally) rather than a static import. Do the same for other
+  ESM-only libs consumed by the CommonJS API.
+- **Nest build gotcha:** do not set `incremental: true` in the API tsconfig — combined with the Nest
+  CLI's `deleteOutDir`, a stale `.tsbuildinfo` makes `tsc` re-emit only changed files and `dist`
+  ends up missing `main.js`. Every API build is a full emit.
+
+## Repo specifics (Phase 1 — Identity & Access)
+
+- **IAM bounded context** lives in `apps/api/src/iam` (auth, RBAC, users) + `apps/api/src/audit`.
+  Two global `APP_GUARD`s run in order: `AuthGuard` (verify Supabase JWT → JIT-provision the Mongo
+  `User` → build `RequestContext`) then `PermissionsGuard` (`@RequirePermissions`, default-deny).
+  `@Public()` skips auth (e.g. `/health`).
+- **Token verification** (`SupabaseTokenService`): asymmetric JWKS preferred, HS256 secret fallback;
+  fail-closed if no source is configured. Roles/permissions are authoritative in Mongo, never taken
+  from the token.
+- **Contracts** (`@ums/shared`): `PERMISSIONS` registry, `ROLE_PERMISSIONS` seed map,
+  `permissionsForRoles`, and the `MeResponse` schema. The CASL `buildAbility` adds the ABAC scope
+  layer (self-scoped roles act only on `ownerId === userId`).
+- **Env:** `MONGODB_URI` is now required; `SUPABASE_URL`/`SUPABASE_JWKS_URL`/`SUPABASE_JWT_SECRET`
+  (+ `SUPABASE_JWT_AUDIENCE`, `DEFAULT_USER_ROLES`) configure auth. Web needs
+  `NEXT_PUBLIC_SUPABASE_URL`/`_ANON_KEY` (auth UI degrades gracefully without them).
+- **DI tests:** Vitest + `unplugin-swc` (`.swcrc` enables `decoratorMetadata`; `esbuild`/`oxc`
+  disabled in `vitest.config.ts`) so Nest DI and `@nestjs/mongoose` schemas work. Module/API
+  integration tests use `mongodb-memory-server` with a single-node replica set.
+- **Hardening in place (from a security review):** `helmet`, `@nestjs/throttler` (global, runs
+  before the auth/DB work), and a global `AllExceptionsFilter` that sanitizes errors (no leaks) and
+  audits authorization denials (403) + server errors (5xx). JWT verification pins audience, issuer
+  (when `SUPABASE_URL` is set), requires `exp`, and pins the algorithm per key type.
+- **Known deferred decisions (do NOT silently resolve):**
+  - The CASL `ability` is built and attached to every `RequestContext` but **not yet enforced** by
+    any guard — route-level `@RequirePermissions` is the only active authorization today. Wire a
+    policies guard that consults `ability.can(...)` when the first record-scoped endpoint ships
+    (Phase 2 registration / student-owns-record). Until then, do not assume row-level scoping.
+  - `email` on `User` is indexed but **not unique** — two Supabase identities can share an email.
+    **STOP and ask** for the dedup/link policy before building any email-based lookup or authz.
+  - `@Public()` on any non-GET route is a red flag: it bypasses auth-context and the audit
+    interceptor would log the action as `anonymous`. Avoid; if truly needed, audit explicitly.
+
+## Repo specifics (Phase 2 — SIS spine)
+
+The student-information spine: `calendar` (Term), `org` (Faculty/Department/Program/Curriculum),
+`catalog` (Course), `people` (Person), `employees` (Employee), `students` (Student), `offerings`
+(Section). Module dependency direction is **acyclic** and one-way: `calendar ← org ← catalog ←
+people ← employees ← students ← offerings` (a later module imports earlier ones for existence
+checks; never the reverse). No event bus yet — cross-module reads go through the other module's
+**service** (`exists`/`get`/`namesByIds`), never its collection.
+
+- **Shared persistence foundation** (`apps/api/src/database/`): every domain schema calls
+  `applyBaseSchema(schema)` (adds `tenantId`/`campusId`/`createdBy`/`deletedAt` + indexes; keep
+  `timestamps` + `optimisticConcurrency` in the `@Schema()` decorator so Mongoose wires the hooks at
+  construction). Every repository extends `BaseRepository<TDoc>` (tenant-scoped, soft-delete-aware
+  paginated/searchable CRUD + `withTransaction`). `DocOf<T> = HydratedDocument<T & BaseFields>`.
+- **Partial unique indexes are mandatory for business keys.** Use
+  `uniqueWhenActive(schema, fields, extra?)` (→ `unique` + `partialFilterExpression: { deletedAt: null,
+...extra }`) for `studentNo`, `employeeNo`, `course.code`, `faculty/dept/program.code`,
+  `(program,version)`, `(term,course,sectionCode)`, `nationalId` (with `{ $exists: true }`). A plain
+  unique index + soft delete permanently blocks key reuse — never do that.
+- **Scope is non-optional.** Repo methods take a `RepoContext { tenantId, campusId, userId }`;
+  `RequestContext` is structurally a superset and passes straight through. Reads always filter
+  `tenantId` + `deletedAt: null`.
+- **Record-level scope is enforced in the service, not CASL** (the policies guard is still deferred).
+  Worked example: a `Student`/`Parent` may read only their own record (`Student.personId ===
+ctx.personId`); broad readers (privileged roles + Advisor/Faculty) see all. Unauthorized reads
+  return **404, not 403** (don't leak existence). `RequestContext` now carries `personId` for this.
+- **Append-only history primitive:** status/standing changes write an immutable event
+  (`buildStatusEventSchema`, `createdAt`-only) **and** update the denormalized current value in the
+  **same transaction**, guarded by `status: from` in the update (lost-update-safe). Never PATCH a
+  status in place without an event. Curriculum requirements are append-only too — a change is a new
+  version, never an edit.
+- **Cross-document invariant pattern (Section schedule conflict):** serialize per-term writes by
+  `$inc`-ing a `section_scheduling_locks` doc (unique on `tenantId,termId`) inside the transaction,
+  so a losing concurrent writer retries and re-reads the winner's committed section before its own
+  interval-overlap check. This is the template for any multi-document invariant; always ship the
+  concurrency race test (`mongodb-memory-server` single-node replica set).
+- **DTOs** live in `packages/shared/src/sis/*` (one Zod file per context, `.strict()` to reject
+  unknown fields). Controllers are thin: `@Body() body: unknown` → `schema.parse(body)` → service.
+  Reference fields validate shape (`objectIdSchema`), not existence (services do that).
+- **Enum/union `@Prop`s need an explicit `type: String`** (reflect-metadata can't infer a union).
+- **PII:** `nationalId` is never returned raw (`hasNationalId` only) and is in the audit redaction
+  set. Add any new sensitive field to `SENSITIVE_KEYS` in `audit.service.ts`.
+- **Permissions** added to `@ums/shared` `PERMISSIONS` (flat `<resource>.<action>`, single-word
+  resource so the ability factory's capitalize-to-subject still works). Every list endpoint is
+  paginated + searchable; every mutating route is `@RequirePermissions`-gated (default-deny) and
+  audited by the global interceptor.
+- **Seed:** `pnpm --filter @ums/api seed` (dev only; clears SIS collections then drives the real
+  services via a lean `SeedModule` — no guards/throttler/gateway).
+- **Web slice:** server components fetch the API with the user's bearer token (token stays
+  server-side) via `lib/session.ts` (`getServerContext`) + `lib/api.ts`. RBAC-aware: pages gate on
+  `me.permissions`. Screens: Course Catalog, Student Directory, Student Profile (status/standing
+  timelines). _(ponytail: plain Tailwind tables for now; swap in HeroUI data-grids when interactive
+  sorting/inline actions are needed.)_
+- **Deferred (do NOT silently resolve):** advisor→advisee scoping (Advisor currently has broad
+  `student.read`; needs User→Employee link); blocking Person delete while a Student/Employee
+  references it (would invert the dependency direction — needs an orchestrator/event); campus-level
+  filtering in `BaseRepository` (only `tenantId` is auto-applied today).
+
+## Repo specifics (Phase 3 — Registration / Enrollment)
+
+`enrollment` is the **highest** module (imports students, offerings, catalog, calendar; nothing
+imports it). An `Enrollment` is a student's registration in a section for a term.
+
+- **Seat allocation is the canonical overbooking invariant.** `Section` carries a denormalized
+  `seatsTaken`; a seat is taken with an **atomic guarded** `findOneAndUpdate(_id + $expr:{$lt:[
+'$seatsTaken','$capacity']}, {$inc:{seatsTaken:1}})` (returns null when full) and released with a
+  `seatsTaken>0`-guarded `$inc:-1`. The guard lives in the query, so two registrations can never
+  take the same last seat. The enroll flow runs seat-reservation + the enrollment insert in **one
+  transaction** — the mandatory concurrency test proves exactly one of two racing registrations wins.
+  _(Note: a read-then-write seat check also happens to be safe under Mongo transactions because both
+  writers touch the same section doc and one write-conflicts; the atomic form is still preferred —
+  it doesn't rely on retry semantics.)_
+- **Cross-module writes take a `session`.** `SectionService.reserveSeat/releaseSeat(id, ctx,
+session)` are called from inside the enrollment repository's transaction — the session is the only
+  thing that crosses the module boundary, never the collection. This is the template for any
+  invariant spanning two contexts.
+- **Denormalize what the invariant reads.** Enrollment stores `scheduleSlots` + `credits` copied
+  from the section at enroll time, so the time-conflict and credit-load checks read only the
+  student's enrollments (no per-section joins). Stale copies after a section reschedule are a known,
+  accepted edge (re-sync is a future concern).
+- **Enrollment invariants** (all tested, checked inside the txn before reserving a seat): open
+  registration window (`Term.status ∈ {RegistrationOpen, AddDrop}`), student is enrollable
+  (`active`/`probation`), no duplicate section, no duplicate course-in-term, no schedule overlap,
+  and `≤ MAX_TERM_CREDITS` (24). Partial-unique on `status:'enrolled'` for `(student,section)` and
+  `(student,course,term)` so a dropped row doesn't block re-enrolling. **Drop** frees the seat inside
+  a transaction, only within the add/drop window.
+- **Self-service vs staff.** Students self-register via `course.register` on `/enrollments/me[/:id]`
+  (their `studentId` is resolved from `personId`; a foreign enrollment id returns 404, not 403).
+  Staff use `enrollment.read`/`enrollment.manage` on `/enrollments` with an explicit `studentId`.
+  `StudentService.getInternal` is the scope-free cross-module read (callers authorize themselves).
+- **Deferred (do NOT silently resolve):** prerequisite-by-completion enforcement (needs the grading
+  phase for "passed X") and curriculum-eligibility (only courses in the student's active curriculum)
+  — both are eligibility policies layered on later; enrollment today enforces only self-contained
+  invariants. Section reschedule does not re-validate existing enrollments' denormalized slots.
+
+## Repo specifics (Phase 4 — Grading & Transcripts)
+
+`grading` sits **above** enrollment (imports enrollment, offerings, catalog, calendar, students,
+employees; nothing imports it). A `Grade` is a student's grade for one enrollment.
+
+- **First record-level ABAC via the User→Employee link.** Faculty may submit grades only for
+  sections they instruct: resolve the caller's Employee from `RequestContext.personId`
+  (`EmployeeService.findByPersonId`) and require `employeeId ∈ Section.facultyIds`. Privileged roles
+  (`PRIVILEGED_ROLES`) grade any section; everyone else is instructor-scoped. This is still enforced
+  **in the service, not CASL** (the policies guard remains deferred). A write scope failure is
+  **403** (the resource is known); a transcript read failure is **404** (don't leak a student's
+  existence), mirroring Phase 2.
+- **Grade lifecycle = `submitted → published`** (no `draft` — a submit is a submitted grade;
+  YAGNI). Faculty `submit`/correct while submitted; a Registrar `publishSection` flips a section's
+  submitted grades to `published`. A **published grade is immutable** — re-submit throws Conflict
+  (append-only academic history). Only published grades appear on the transcript / count toward GPA.
+- **Grade window = `Term.status === 'InProgress'`.** Grades can't be entered before classes run or
+  after the term closes (`Closed` freezes results). Enroll during `RegistrationOpen`/`AddDrop`, then
+  the term advances to `InProgress` to grade (the lifecycle is forward-only, one step at a time).
+- **One grade per enrollment**, via `uniqueWhenActive(schema, {tenantId, enrollmentId})`. `submit` is
+  an **upsert** (`findOneAndUpdate … {upsert:true}` filtered `status:{$ne:'published'}`); a
+  concurrent first-time submit loses on the unique index (E11000) and **retries as an update**, so
+  there is always exactly one grade (the grading concurrency test proves it). No transaction needed —
+  the invariant lives on a single document.
+- **Grade scale + GPA are pure functions in `@ums/shared`** (`grade.ts`, unit-tested first):
+  `GRADE_LETTERS`/`GRADE_POINTS` (4.0 scale, A…F, all GPA-weighted), `gradePoints`, `isPassing`
+  (non-F), `computeGpa` (credit-weighted, rounded to 2 dp). `GradingService.passedCourseIds` (published
+  - passing) is the read that prerequisite enforcement will consume.
+- **Denormalize for the append-only read.** A grade copies `courseCode`/`courseTitle`/`credits` and
+  `termName` at submit time, so the transcript groups by term and computes term-GPA/CGPA reading only
+  grades (no joins) — and records the term name _as it was_, which is what a historical transcript
+  must show. Transcript is a computed read model (no separate collection).
+- **Permissions:** `grade.submit` (Faculty + SuperAdmin) enters grades; `grade.publish` (added to
+  **Registrar** + **Admin** + SuperAdmin) publishes; `grade.read` gates the gradebook + transcripts.
+  Routes: `POST /grading` (submit), `GET /grading/sections/:id` (gradebook, instructor/privileged),
+  `POST /grading/sections/:id/publish`, `GET /grading/transcripts/me|:studentId`.
+- **No `grade_status_events` collection (deliberate).** The grade doc's `status`/`publishedAt` +
+  immutability + the global append-only **audit interceptor** (actor/action/diff on every submit &
+  publish) already satisfy "audit every state change" and "append-only academic history." Add a
+  distinct grade-change timeline only when a UI needs it; corrections would be explicit reversing
+  events then. _(ponytail: named ceiling + upgrade path.)_
+- **Deferred (do NOT silently resolve):** wiring `passedCourseIds` into enrollment's prerequisite
+  check needs care — enrollment must **not** import grading (that would cycle grading→enrollment→…);
+  invert via an injected port/event. Non-GPA marks (`W` withdrawn, `I` incomplete) are out of scope
+  (they add a resolution lifecycle). GPA-driven academic-standing recompute (probation) is not wired.
+  Faculty can currently read any student's transcript (same broad-reader deferral as Phase 2).

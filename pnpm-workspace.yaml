@@ -2,8 +2,12 @@ packages:
   - 'apps/*'
   - 'packages/*'
 
-# sharp = Next.js image-optimization native module (libvips). Trusted; allow its install script.
+# Trusted install scripts: sharp = Next image optimization (libvips); @swc/core = SWC native
+# bindings (Vitest decorator metadata). mongodb-memory-server downloads its mongod binary lazily on
+# first test use, so its install-time script is not needed (false).
 allowBuilds:
+  '@swc/core': true
+  mongodb-memory-server: false
   sharp: true
 
 # --- Supply-chain hardening (see CLAUDE.md "Security baseline") ---
@@ -44,3 +48,9 @@ minimumReleaseAgeExclude:
   - '@turbo/windows-arm64@2.10.2'
   - prettier@3.9.4
   - turbo@2.10.2
+  - '@supabase/auth-js@2.110.0'
+  - '@supabase/functions-js@2.110.0'
+  - '@supabase/postgrest-js@2.110.0'
+  - '@supabase/realtime-js@2.110.0'
+  - '@supabase/storage-js@2.110.0'
+  - '@supabase/supabase-js@2.110.0'

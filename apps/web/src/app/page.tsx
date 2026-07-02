@@ -1,9 +1,11 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { Button } from '@heroui/react';
 import { env } from '@/lib/env';
 
 export default function Home() {
+  const router = useRouter();
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col items-center justify-center gap-6 px-6 text-center">
       <span className="rounded-full border border-zinc-300 px-3 py-1 text-sm text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
@@ -17,11 +19,11 @@ export default function Home() {
         Identity &amp; RBAC, the SIS spine, and registration come next.
       </p>
       <div className="flex flex-wrap items-center justify-center gap-3">
-        <Button variant="primary" size="lg">
-          Get started
+        <Button variant="primary" size="lg" onPress={() => router.push('/login')}>
+          Sign in
         </Button>
-        <Button variant="outline" size="lg">
-          Documentation
+        <Button variant="outline" size="lg" onPress={() => router.push('/dashboard')}>
+          Dashboard
         </Button>
       </div>
       <p className="text-xs text-zinc-400">API: {env.NEXT_PUBLIC_API_URL}</p>

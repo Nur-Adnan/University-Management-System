@@ -15,6 +15,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/coverage/**',
       '**/.turbo/**',
+      '**/.remember/**',
       '**/next-env.d.ts',
     ],
   },
