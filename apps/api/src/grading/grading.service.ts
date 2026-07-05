@@ -3,11 +3,9 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
-  PRIVILEGED_ROLES,
   ValidationError,
   computeGpa,
   gradePoints,
-  isPassing,
   type GradeSubmit,
   type Role,
   type Transcript,
@@ -21,6 +19,7 @@ import { StudentService } from '../students/student.service';
 import { EmployeeService } from '../employees/employee.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { GradeRepository } from './grade.repository';
+import { AcademicHistoryService } from './academic-history.service';
 import type { GradeDocument } from './schemas/grade.schema';
 import type { SectionDocument } from '../offerings/schemas/section.schema';
 
@@ -30,10 +29,23 @@ export interface GradingScope extends RepoContext {
   personId: string | null;
 }
 
+/**
+ * Institution-wide grading oversight — deliberately narrower than the generic `PRIVILEGED_ROLES`
+ * (which also includes FinanceOfficer/HR, who hold neither `grade.*` permission today and have no
+ * legitimate reason to grade or read any student's academic record; the route guard already blocks
+ * them, but the scope check shouldn't silently widen if a `grade.*` permission is ever added to
+ * either role later).
+ */
+const GRADING_OVERSIGHT: ReadonlySet<Role> = new Set<Role>([
+  'SuperAdmin',
+  'Admin',
+  'Registrar',
+  'DepartmentHead',
+]);
 /** Roles that may grade ANY section (everyone else grades only sections they instruct). */
-const CAN_GRADE_ANY: ReadonlySet<Role> = new Set<Role>(PRIVILEGED_ROLES);
+const CAN_GRADE_ANY = GRADING_OVERSIGHT;
 /** Roles that may read ANY student's transcript (everyone else reads only their own). */
-const CAN_READ_ANY: ReadonlySet<Role> = new Set<Role>([...PRIVILEGED_ROLES, 'Advisor', 'Faculty']);
+const CAN_READ_ANY: ReadonlySet<Role> = new Set<Role>([...GRADING_OVERSIGHT, 'Advisor', 'Faculty']);
 
 function buildTranscript(studentId: string, grades: GradeDocument[]): Transcript {
   const byTerm = new Map<string, GradeDocument[]>();
@@ -73,6 +85,7 @@ export class GradingService {
     private readonly courses: CourseService,
     private readonly students: StudentService,
     private readonly employees: EmployeeService,
+    private readonly history: AcademicHistoryService,
   ) {}
 
   /** Privileged roles act anywhere; otherwise the caller must be one of the section's instructors. */
@@ -153,9 +166,8 @@ export class GradingService {
   }
 
   /** Course ids a student has passed (published, non-F) — the basis for prerequisite enforcement. */
-  async passedCourseIds(studentId: string, ctx: RepoContext): Promise<string[]> {
-    const grades = await this.repo.publishedForStudent(studentId, ctx);
-    return [...new Set(grades.filter((g) => isPassing(g.letter)).map((g) => g.courseId))];
+  passedCourseIds(studentId: string, ctx: RepoContext): Promise<string[]> {
+    return this.history.passedCourseIds(studentId, ctx);
   }
 
   /** A Student/Parent reads only their own transcript; broad graders read any. 404 (not 403) if denied. */

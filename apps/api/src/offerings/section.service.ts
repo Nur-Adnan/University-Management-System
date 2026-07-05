@@ -130,6 +130,10 @@ export class SectionService {
 
   async update(id: string, input: SectionUpdate, ctx: RepoContext): Promise<SectionDocument> {
     const section = await this.get(id, ctx);
+    const term = await this.terms.get(section.termId, ctx);
+    if (term.status === 'Closed') {
+      throw new ValidationError('Cannot modify a section in a closed term');
+    }
     if (input.facultyIds) {
       for (const fid of input.facultyIds) {
         if (!(await this.employees.exists(fid, ctx))) {

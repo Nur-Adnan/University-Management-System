@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import {
+  buildCurriculumLockSchema,
+  CURRICULUM_ACTIVATION_LOCK,
   Curriculum,
   CurriculumSchema,
   Department,
@@ -40,6 +42,11 @@ import {
       { name: Department.name, schema: DepartmentSchema },
       { name: Program.name, schema: ProgramSchema },
       { name: Curriculum.name, schema: CurriculumSchema },
+      {
+        name: CURRICULUM_ACTIVATION_LOCK,
+        schema: buildCurriculumLockSchema(),
+        collection: 'curriculum_activation_locks',
+      },
     ]),
   ],
   controllers: [FacultyController, DepartmentController, ProgramController, CurriculumController],

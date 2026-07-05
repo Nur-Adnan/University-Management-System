@@ -325,10 +325,10 @@ session)` are called from inside the enrollment repository's transaction — the
   (their `studentId` is resolved from `personId`; a foreign enrollment id returns 404, not 403).
   Staff use `enrollment.read`/`enrollment.manage` on `/enrollments` with an explicit `studentId`.
   `StudentService.getInternal` is the scope-free cross-module read (callers authorize themselves).
-- **Deferred (do NOT silently resolve):** prerequisite-by-completion enforcement (needs the grading
-  phase for "passed X") and curriculum-eligibility (only courses in the student's active curriculum)
-  — both are eligibility policies layered on later; enrollment today enforces only self-contained
-  invariants. Section reschedule does not re-validate existing enrollments' denormalized slots.
+- **Deferred (do NOT silently resolve):** ~~prerequisite-by-completion~~ (now enforced in Phase 4 via
+  the `PREREQUISITE_PORT` inversion — see below) and curriculum-eligibility (only courses in the
+  student's active curriculum, still deferred). Section reschedule does not re-validate existing
+  enrollments' denormalized slots.
 
 ## Repo specifics (Phase 4 — Grading & Transcripts)
 
@@ -371,8 +371,147 @@ employees; nothing imports it). A `Grade` is a student's grade for one enrollmen
   publish) already satisfy "audit every state change" and "append-only academic history." Add a
   distinct grade-change timeline only when a UI needs it; corrections would be explicit reversing
   events then. _(ponytail: named ceiling + upgrade path.)_
-- **Deferred (do NOT silently resolve):** wiring `passedCourseIds` into enrollment's prerequisite
-  check needs care — enrollment must **not** import grading (that would cycle grading→enrollment→…);
-  invert via an injected port/event. Non-GPA marks (`W` withdrawn, `I` incomplete) are out of scope
-  (they add a resolution lifecycle). GPA-driven academic-standing recompute (probation) is not wired.
-  Faculty can currently read any student's transcript (same broad-reader deferral as Phase 2).
+- **Prerequisite-by-completion is enforced (the enrollment↔grading cycle-break template).** Enrollment
+  must gate registration on "has the student passed every prerequisite," but that fact lives in
+  grading, and grading already imports enrollment — a direct dependency would cycle. The inversion:
+  enrollment defines a port (`PREREQUISITE_PORT` token + `PrerequisiteChecker` interface,
+  `enrollment/prerequisite.port.ts`) and injects it **`@Optional()`** (null → no gate, so enrollment
+  still boots/tests standalone). Grading provides `AcademicHistoryService` — an **enrollment-free**
+  read model (depends only on `GradeRepository`, so binding it introduces no cycle) that implements
+  the port; `GradingService.passedCourseIds` delegates to it. A tiny **`@Global`** `PrerequisiteModule`
+  binds `PREREQUISITE_PORT → AcademicHistoryService` (`useExisting`), so enrollment resolves the port
+  without importing grading. Direction stays one-way: `prerequisite → grading → enrollment`. The
+  check runs **before** the enroll transaction (prereqs are stable past grades, so it's race-safe).
+  **This is the template for any read enrollment (or another low module) needs from a higher module.**
+- **Deferred (do NOT silently resolve):** curriculum-eligibility (only courses in the student's active
+  curriculum) is still not enforced; a **staff prerequisite override** (force-enroll) is not built.
+  Non-GPA marks (`W` withdrawn, `I` incomplete) are out of scope (they add a resolution lifecycle).
+  GPA-driven academic-standing recompute (probation) is not wired. Faculty can currently read any
+  student's transcript (same broad-reader deferral as Phase 2).
+
+## Repo specifics (Phase 5 — Billing / Invoicing)
+
+`billing` (invoices + payments) is **invoicing only**, per CLAUDE.md §4 — it does not import or get
+imported by enrollment/grading. It depends on `students` (existence + self-scope) and `calendar`
+(term existence).
+
+- **This is NOT the General Ledger.** No chart of accounts, no double-entry postings, no
+  `GeneralLedger` collection — that storage decision (Postgres vs Mongo-with-strict-discipline)
+  remains a deliberate **STOP-and-ask** (CLAUDE.md §4), untouched here. `Payment` is a staff-entered
+  record that money was received (cash/bank transfer/other) — **not** a payment-gateway integration;
+  no card data, no webhook. Building either remains a STOP-and-ask.
+- **All money is integer cents** (`amountCents`/`totalAmountCents`/`amountPaidCents`), never a float —
+  the load-bearing decision that keeps a credit-heavy domain from drifting. `Invoice.totalAmountCents`
+  is always **server-computed** from `lineItems` (`sumLineItems`, unit-tested first) and never
+  accepted from the client, so the two can never disagree.
+  See [[phase-status]] for the running test count.
+- **Overpayment is the canonical concurrency invariant here (the billing analogue of overbooking).**
+  `BillingRepository.applyPayment` is a single guarded `findOneAndUpdate` — `$expr` checks
+  `amountPaidCents + payment ≤ totalAmountCents` **and** `status ≠ 'void'` in the same atomic
+  operation as the `$inc`, exactly mirroring `SectionRepository.reserveSeat`. Two concurrent payments
+  can never push an invoice past its total; the mandatory concurrency test proves it. Voiding is
+  guarded the same way (`amountPaidCents: 0` in the filter), so a payment racing a void can't be
+  silently lost.
+- **Idempotency keys on the payment endpoint** (CLAUDE.md §8). `recordPayment` looks up
+  `Payment.idempotencyKey` (partial-unique per tenant) **before** doing any write; a hit returns the
+  original payment unchanged (no double-apply). If two identical retries still race past that check,
+  the loser's insert hits E11000 inside the transaction and the service re-reads and returns the
+  winner — the same "retry-as-read" shape as grading's upsert race, adapted to an append-only insert.
+- **Invoice lifecycle = `issued → partially_paid → paid`, plus a separate terminal `void`.** Status is
+  always derived from `amountPaidCents` vs `totalAmountCents` after a guarded increment — never
+  client-settable. `void` is only reachable while `amountPaidCents === 0` (voiding a paid invoice
+  would need a refund/reversal flow — deliberately out of scope). Re-voiding an already-void invoice
+  is a no-op (idempotent), matching the `EmployeeService.changeStatus` early-return convention.
+- **Scope mirrors Phase 2/4 exactly**: a Student reads only their own invoices (`personId` →
+  `StudentService.findByPersonId` → compare `studentId`); `PRIVILEGED_ROLES` (reused, not a new
+  role-list) read/manage any. Unauthorized self-scoped read is **404, not 403** (don't leak
+  existence). `invoice.manage` (record payment, void) is granted only to **FinanceOfficer** (+
+  SuperAdmin) — Registrar/Admin keep read-only oversight, matching the existing separation between
+  academic and finance duties (Registrar has never held an `invoice.*` write permission).
+- **No fee-schedule/auto-billing engine.** There is no `FeeStructure` tied to program/term/credit-hour
+  — a Finance Officer creates an invoice with explicit line items (`POST /billing/invoices`). Building
+  automatic tuition calculation from enrolled credits needs a pricing policy this repo doesn't have
+  yet (no master-plan doc is checked in); guessing one would risk getting real money math wrong.
+  **Deferred, ask before building:** fee-schedule automation, a staff billing web UI (only student
+  self-service "My Invoices" exists), refund/reversal of a paid invoice, and any overdue-invoice
+  automation (`dueDate` is stored; nothing currently reads it).
+
+## Post-Phase-5 independent review + hardening
+
+Before any further feature work, the entire uncommitted diff (Phases 1–5, ~9K lines, never
+independently reviewed) was reviewed cold by five independent agents scoped by area (IAM/audit,
+billing, enrollment/grading/prerequisite, SIS spine/database, and a dedicated silent-failure sweep).
+Three **Critical** findings, all genuine and reproduced with a failing test first, then fixed:
+
+- **Billing: `GET /billing/invoices` (staff list) had no record-level scope.** `BillingService.list`
+  took a bare `RepoContext` (not `BillingScope`), so it couldn't branch on caller identity — any
+  Student/Parent (who legitimately hold `invoice.read` for their _own_ invoices) could list every
+  invoice tenant-wide, or target `?studentId=<victim>`. `BillingService.get` had the scope check;
+  `list` simply never got it. **Fixed:** `list` now takes `BillingScope` and forces non-privileged
+  callers to their own resolved `studentId`, ignoring any client-supplied one — mirroring
+  `StudentService.list`'s existing `isBroadReader` pattern. **Lesson: a scope check added to one
+  method of a resource (`get`) does not imply a sibling method (`list`) inherited it — audit every
+  entry point to a resource, not just the one you tested.**
+- **Enrollment: concurrent registrations in _different_ sections could jointly breach the credit cap
+  or double-book a student's schedule.** The seat-overbooking guard only protects the _single shared
+  section document_; two enrollments into two different sections touch two different documents, so a
+  snapshot-read-then-check race had no serialization point at all (proven with a concurrency test
+  that failed exactly as predicted before the fix). **Fixed:** `EnrollmentRepository.withStudentTermLock`
+  — a per-(tenant, student, term) lock doc `$inc`ed first inside the transaction, the same template as
+  `SectionRepository.withTermSchedulingLock`, now used a second time. **This is the general lesson:
+  any invariant that reads across multiple documents needs an explicit shared serialization point —
+  Mongo transactions alone only protect documents two writers actually both touch.**
+- **Org: `Curriculum.activate` could leave two active versions for one program.** Same root cause as
+  above — activating two different _draft_ versions concurrently touches two distinct documents (no
+  existing active row to write-conflict on), so both could commit active. A partial-unique index
+  (`{tenantId,programId,status:'active'}`, the existing `uniqueWhenActive` idiom) was added as a
+  data-integrity backstop, but **did not reliably prevent the race by itself** (verified empirically —
+  the concurrency test still failed with it as the only fix). The actual fix is the same per-program
+  lock-doc pattern (`CurriculumRepository`'s new `locks` model) used for the other two. **Non-obvious
+  correctness lesson, confirmed by writing the test before assuming the fix worked: a partial-unique
+  index is a real invariant guarantee but is not by itself a proven concurrency-serialization
+  mechanism for two documents that neither writer would otherwise touch — verify empirically, don't
+  assume.** Also non-obvious: activation isn't a scarce resource like a seat, so the correct fix does
+  **not** reject either caller — both `activate()` calls legitimately succeed; the lock only
+  guarantees the _outcome_ (exactly one active) is consistent regardless of serialization order. Not
+  every concurrency fix should produce a rejection — judge by what the operation actually means.
+
+Smaller fixes applied (Warning/Info tier, no test needed where behavior was already correct or the
+gap was purely operational visibility): billing idempotency keys are now verified against
+`invoiceId`+`amountCents` on replay (a reused key for a different payment now rejects with Conflict
+instead of silently misattributing or dropping money — tested); `TRUST_PROXY` env var wired via
+`app.set('trust proxy', ...)` in `main.ts` (req.ip was wrong for both rate-limiting and audit IP
+behind any reverse proxy; defaults to untrusted, matching prior behavior, since the correct hop count
+is deployment-specific); `SupabaseTokenService.verify()` now logs the real cause before mapping to a
+generic 401 (a JWKS outage was previously indistinguishable from an ordinary bad token — zero log
+trace either way); `main.ts`'s `bootstrap()` now has a `.catch()` (previously an unhandled rejection,
+inconsistent with `seed.ts`'s own pattern in the same repo); `EnrollmentService.assertPrerequisites`'s
+catch now only silently falls back to a raw course id for a genuine `NotFoundError`, logging anything
+else instead of masking a real infra fault as "course not found"; the global exception filter now
+strips `user:pass@` credential patterns from 5xx server logs (narrowly targeted at connection-string
+leakage, not a general PII scrubber — that would need pattern-matching too open-ended to build
+reliably); `SectionService.update` now re-checks for a closed term (only `create` did before, so a
+section could be silently rescheduled after its term froze — tested); grading's "any section /
+any transcript" role set was narrowed from the generic `PRIVILEGED_ROLES` to a dedicated
+`GRADING_OVERSIGHT` list excluding FinanceOfficer/HR (currently unreachable since neither role holds
+a `grade.*` permission, but the scope check shouldn't silently widen if that ever changes).
+
+**Reviewed and deliberately left as findings, not fixes** (documented here so they aren't silently
+resolved later without a decision): audit records carry no request diff or created-entity id — only
+actor/action/method/path/status/ip (a real gap against CLAUDE.md §8's "diff" requirement, but
+enriching every mutating service to emit one is a larger, deliberate design task, not a drive-by fix);
+401s are never audited (only 403/5xx); audit rows always stamp `tenantId:'system'` (harmless in
+single-tenant v1, `AuditEntry` has no `tenantId` field yet); the CASL ability's `ownerId` is the Mongo
+`User._id` while every service scope check actually keys on `personId` — a latent mismatch for
+whenever the deferred policies guard is finally wired, not exploitable today since CASL isn't
+enforced yet; `UserStatus:'invited'` is declared but nothing ever sets it — no invite flow exists, so
+building a block-on-invited check now would be speculative; a failed/retaken course's GPA-averaging
+policy (does a retake replace the F, or do both count?) is a policy decision, not a bug; a misleading
+error message when `applyPayment` returns null for a void-race vs. an overpay (both currently say
+"would exceed the outstanding balance"); a similarly misleading message on the very first concurrent
+section-create in a brand-new term (fails safe, just mislabeled); duplicate-key message misattribution
+on the Employee/Student 1:1 person-link race (cosmetic).
+
+**114 tests** (shared 14 in 3 files, API 100 in 18 files — up from 108 before this pass),
+build/lint/typecheck green, seed smoke unaffected. No new module boundaries crossed; every fix stayed
+within the module that owned the bug.

@@ -5,6 +5,8 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
 import type { CurriculumCreate } from '@ums/shared';
 import {
+  buildCurriculumLockSchema,
+  CURRICULUM_ACTIVATION_LOCK,
   Curriculum,
   CurriculumSchema,
   type CurriculumDocument,
@@ -49,6 +51,11 @@ describe('Org context', () => {
           { name: Department.name, schema: DepartmentSchema },
           { name: Program.name, schema: ProgramSchema },
           { name: Curriculum.name, schema: CurriculumSchema },
+          {
+            name: CURRICULUM_ACTIVATION_LOCK,
+            schema: buildCurriculumLockSchema(),
+            collection: 'curriculum_activation_locks',
+          },
         ]),
       ],
       providers: [
@@ -72,6 +79,7 @@ describe('Org context', () => {
       moduleRef.get<Model<unknown>>(getModelToken(Department.name)).syncIndexes(),
       moduleRef.get<Model<unknown>>(getModelToken(Program.name)).syncIndexes(),
       curriculumModel.syncIndexes(),
+      moduleRef.get<Model<unknown>>(getModelToken(CURRICULUM_ACTIVATION_LOCK)).syncIndexes(),
     ]);
   });
 
@@ -162,6 +170,28 @@ describe('Org context', () => {
     expect(active).toBe(1);
     const refreshedV1 = await curricula.get(String(v1._id), ctx);
     expect(refreshedV1.status).toBe('archived');
+  });
+
+  it('never lets two draft versions both become active under a concurrent activation race', async () => {
+    // Both start 'draft' (neither is active yet), so a naive activate() has no shared active row to
+    // serialize on — a snapshot-isolation write-skew could let both commit as 'active' at once.
+    // Unlike seat reservation, activating isn't a scarce resource: there's no reason to reject either
+    // caller. The lock only needs to guarantee the *outcome* is consistent — the later-serialized
+    // activation correctly archives whichever version the lock ordered first, so exactly one version
+    // ends up active regardless of which caller's request happened to serialize first or second.
+    const programId = await makeProgram();
+    const reqs: CurriculumCreate['requirements'] = [
+      { courseCode: 'CS101', title: 'Intro', credits: 3, kind: 'core' },
+    ];
+    const v1 = await curricula.create({ programId, requirements: reqs }, ctx);
+    const v2 = await curricula.create({ programId, requirements: reqs }, ctx);
+    const results = await Promise.allSettled([
+      curricula.activate(String(v1._id), ctx),
+      curricula.activate(String(v2._id), ctx),
+    ]);
+    expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
+    const activeDocs = await curriculumModel.find({ programId, status: 'active', deletedAt: null });
+    expect(activeDocs).toHaveLength(1);
   });
 
   it('does not double-assign a curriculum version under a concurrent race', async () => {

@@ -21,6 +21,8 @@ import { StudentsModule } from './students/students.module';
 import { OfferingsModule } from './offerings/offerings.module';
 import { EnrollmentModule } from './enrollment/enrollment.module';
 import { GradingModule } from './grading/grading.module';
+import { PrerequisiteModule } from './grading/prerequisite.module';
+import { BillingModule } from './billing/billing.module';
 
 @Module({
   imports: [
@@ -42,6 +44,11 @@ import { GradingModule } from './grading/grading.module';
     EnrollmentModule,
     // Grading & transcripts (Phase 4) — above enrollment; nothing depends on it yet.
     GradingModule,
+    // Binds enrollment's prerequisite port to grading's academic-history read model (breaks the
+    // enrollment↔grading cycle via a global, optional provider).
+    PrerequisiteModule,
+    // Billing / invoicing (Phase 5) — invoicing only; independent of enrollment/grading.
+    BillingModule,
   ],
   controllers: [AppController],
   providers: [

@@ -264,6 +264,27 @@ describe('SectionService', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
+  it('refuses to update a section once its term has closed', async () => {
+    const term2 = await terms.create(termInput(2028), ctx);
+    const id2 = String(term2._id);
+    const s = await sections.create(
+      sec({
+        sectionCode: 'FRZ',
+        termId: id2,
+        room: 'RFRZ',
+        scheduleSlots: [{ day: 'Mon', start: '08:00', end: '09:00' }],
+      }),
+      ctx,
+    );
+    await terms.changeStatus(id2, 'RegistrationOpen', ctx);
+    await terms.changeStatus(id2, 'AddDrop', ctx);
+    await terms.changeStatus(id2, 'InProgress', ctx);
+    await terms.changeStatus(id2, 'Closed', ctx);
+    await expect(sections.update(String(s._id), { room: 'RNEW' }, ctx)).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+  });
+
   it('serializes concurrent conflicting section creation (exactly one wins)', async () => {
     const slot = [{ day: 'Sat' as const, start: '09:00', end: '10:30' }];
     const results = await Promise.allSettled([

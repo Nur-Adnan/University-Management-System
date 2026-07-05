@@ -4,6 +4,7 @@ import { Model } from 'mongoose';
 import { BaseRepository } from '../database/base.repository';
 import type { RepoContext } from '../database/types';
 import {
+  CURRICULUM_ACTIVATION_LOCK,
   Curriculum,
   type CurriculumDocument,
   Department,
@@ -13,6 +14,12 @@ import {
   Program,
   type ProgramDocument,
 } from './org.schemas';
+
+interface CurriculumLockDocument {
+  tenantId: string;
+  programId: string;
+  seq: number;
+}
 
 @Injectable()
 export class FacultyRepository extends BaseRepository<FacultyDocument> {
@@ -37,7 +44,10 @@ export class ProgramRepository extends BaseRepository<ProgramDocument> {
 
 @Injectable()
 export class CurriculumRepository extends BaseRepository<CurriculumDocument> {
-  constructor(@InjectModel(Curriculum.name) model: Model<CurriculumDocument>) {
+  constructor(
+    @InjectModel(Curriculum.name) model: Model<CurriculumDocument>,
+    @InjectModel(CURRICULUM_ACTIVATION_LOCK) private readonly locks: Model<CurriculumLockDocument>,
+  ) {
     super(model);
   }
 
@@ -50,9 +60,21 @@ export class CurriculumRepository extends BaseRepository<CurriculumDocument> {
     return (top?.version ?? 0) + 1;
   }
 
-  /** Atomically make `id` the single active version for `programId` (archive any other active). */
+  /**
+   * Atomically make `id` the single active version for `programId` (archive any other active).
+   * Serialized per-program via a lock doc `$inc`ed first: two draft versions activating
+   * concurrently would otherwise touch two distinct documents with no shared row to write-conflict
+   * on, letting both commit as active. The loser here retries and re-archives the winner instead.
+   */
   async activate(id: string, programId: string, ctx: RepoContext): Promise<boolean> {
     return this.withTransaction(async (session) => {
+      await this.locks
+        .updateOne(
+          { tenantId: ctx.tenantId, programId },
+          { $inc: { seq: 1 }, $setOnInsert: { tenantId: ctx.tenantId, programId } },
+          { upsert: true, session },
+        )
+        .exec();
       await this.model
         .updateMany(
           this.scope(ctx, { programId, status: 'active', _id: { $ne: id } }),

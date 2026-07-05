@@ -3,7 +3,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { MongooseModule, getModelToken } from '@nestjs/mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
-import type { ScheduleSlot } from '@ums/shared';
+import { MAX_TERM_CREDITS, type ScheduleSlot } from '@ums/shared';
 import { buildStatusEventSchema } from '../database/status-event.schema';
 import { Term, TermSchema } from '../calendar/schemas/term.schema';
 import { TermRepository } from '../calendar/term.repository';
@@ -43,9 +43,18 @@ import {
 } from '../offerings/schemas/section.schema';
 import { SectionRepository } from '../offerings/section.repository';
 import { SectionService } from '../offerings/section.service';
-import { Enrollment, EnrollmentSchema } from './schemas/enrollment.schema';
+import {
+  buildEnrollmentLockSchema,
+  ENROLLMENT_SCHEDULING_LOCK,
+  Enrollment,
+  EnrollmentSchema,
+} from './schemas/enrollment.schema';
 import { EnrollmentRepository } from './enrollment.repository';
 import { EnrollmentService } from './enrollment.service';
+import { PREREQUISITE_PORT } from './prerequisite.port';
+
+/** Test double for the prerequisite port: which courses each student has "passed". */
+const passedByStudent = new Map<string, string[]>();
 
 const ctx = { tenantId: 'system', campusId: null, userId: 'registrar-1' };
 
@@ -112,6 +121,11 @@ describe('EnrollmentService', () => {
             collection: 'section_scheduling_locks',
           },
           { name: Enrollment.name, schema: EnrollmentSchema },
+          {
+            name: ENROLLMENT_SCHEDULING_LOCK,
+            schema: buildEnrollmentLockSchema(),
+            collection: 'enrollment_scheduling_locks',
+          },
         ]),
       ],
       providers: [
@@ -135,6 +149,12 @@ describe('EnrollmentService', () => {
         StudentService,
         SectionService,
         EnrollmentService,
+        {
+          provide: PREREQUISITE_PORT,
+          useValue: {
+            passedCourseIds: async (studentId: string) => passedByStudent.get(studentId) ?? [],
+          },
+        },
       ],
     }).compile();
     enrollments = moduleRef.get(EnrollmentService);
@@ -174,7 +194,7 @@ describe('EnrollmentService', () => {
 
   let programId: string;
   let courseSeq = 0;
-  async function makeCourse(credits: number): Promise<string> {
+  async function makeCourse(credits: number, prerequisites: string[] = []): Promise<string> {
     const c = await courses.create(
       {
         code: `CS${courseSeq++}`,
@@ -182,7 +202,7 @@ describe('EnrollmentService', () => {
         credits,
         departmentId,
         isLab: false,
-        prerequisites: [],
+        prerequisites,
       },
       ctx,
     );
@@ -360,5 +380,79 @@ describe('EnrollmentService', () => {
     await enrollments.drop(String(e._id), ctx);
     expect((await sections.get(sectionId, ctx)).seatsTaken).toBe(0);
     await expect(enrollments.enroll(second, sectionId, ctx)).resolves.toBeTruthy();
+  });
+
+  it('rejects enrollment when a prerequisite course has not been passed', async () => {
+    const prereq = await makeCourse(3);
+    const advanced = await makeCourse(3, [prereq]);
+    const sectionId = await makeSection({
+      courseId: advanced,
+      capacity: 30,
+      slots: [{ day: 'Mon', start: '12:00', end: '13:00' }],
+    });
+    const studentId = await makeStudent(); // has passed nothing
+    await expect(enrollments.enroll(studentId, sectionId, ctx)).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+  });
+
+  it('allows enrollment once every prerequisite has been passed', async () => {
+    const prereq = await makeCourse(3);
+    const advanced = await makeCourse(3, [prereq]);
+    const sectionId = await makeSection({
+      courseId: advanced,
+      capacity: 30,
+      slots: [{ day: 'Tue', start: '12:00', end: '13:00' }],
+    });
+    const studentId = await makeStudent();
+    passedByStudent.set(studentId, [prereq]);
+    await expect(enrollments.enroll(studentId, sectionId, ctx)).resolves.toBeTruthy();
+  });
+
+  it('never lets a concurrent race across different sections breach the credit cap for one student', async () => {
+    // Two 15-credit courses in different sections/times: neither breaches the cap alone (15 <= 24),
+    // but both together would (30 > 24). A snapshot-read-then-check race could let both commit.
+    const heavy1 = await makeSection({
+      courseId: await makeCourse(15),
+      capacity: 30,
+      slots: [{ day: 'Mon', start: '07:00', end: '08:00' }],
+    });
+    const heavy2 = await makeSection({
+      courseId: await makeCourse(15),
+      capacity: 30,
+      slots: [{ day: 'Tue', start: '07:00', end: '08:00' }],
+    });
+    const studentId = await makeStudent();
+    const results = await Promise.allSettled([
+      enrollments.enroll(studentId, heavy1, ctx),
+      enrollments.enroll(studentId, heavy2, ctx),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    const enrolled = await enrollments.listForStudent(studentId, ctx);
+    expect(enrolled.reduce((sum, e) => sum + e.credits, 0)).toBeLessThanOrEqual(MAX_TERM_CREDITS);
+  });
+
+  it("never lets a concurrent race across different sections double-book the same student's time", async () => {
+    // Same time slot, different courses/sections: a snapshot race could let both commit even though
+    // they overlap, since neither transaction touches the other's section document.
+    const overlapSlot: ScheduleSlot[] = [{ day: 'Wed', start: '14:00', end: '15:00' }];
+    const secA = await makeSection({
+      courseId: await makeCourse(3),
+      capacity: 30,
+      slots: overlapSlot,
+    });
+    const secB = await makeSection({
+      courseId: await makeCourse(3),
+      capacity: 30,
+      slots: overlapSlot,
+    });
+    const studentId = await makeStudent();
+    const results = await Promise.allSettled([
+      enrollments.enroll(studentId, secA, ctx),
+      enrollments.enroll(studentId, secB, ctx),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
 });

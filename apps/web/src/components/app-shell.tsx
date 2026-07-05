@@ -8,6 +8,7 @@ const NAV: { href: string; label: string; perm: Permission }[] = [
   { href: '/students', label: 'Students', perm: 'student.read' },
   { href: '/enrollments', label: 'My Schedule', perm: 'course.register' },
   { href: '/transcript', label: 'My Transcript', perm: 'course.register' },
+  { href: '/invoices', label: 'My Invoices', perm: 'course.register' },
 ];
 
 /** Authenticated page chrome: permission-gated nav + identity + sign-out. */

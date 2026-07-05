@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env';
 
@@ -35,6 +35,7 @@ const ASYMMETRIC_ALGS = ['ES256', 'RS256', 'EdDSA'];
  */
 @Injectable()
 export class SupabaseTokenService {
+  private readonly logger = new Logger(SupabaseTokenService.name);
   private readonly audience: string;
   private readonly issuer?: string;
   private readonly secret?: string;
@@ -94,6 +95,9 @@ export class SupabaseTokenService {
       };
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
+      // Logged so a JWKS/network outage (every token rejected) is distinguishable in the logs from
+      // ordinary bad/expired client tokens — both currently surface as the same 401 to the caller.
+      this.logger.warn(`JWT verification failed: ${(err as Error)?.message ?? err}`);
       throw new UnauthorizedException('Invalid or expired token');
     }
   }

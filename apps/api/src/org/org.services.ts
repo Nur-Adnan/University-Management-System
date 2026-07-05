@@ -236,8 +236,13 @@ export class CurriculumService {
   async activate(id: string, ctx: RepoContext): Promise<CurriculumDocument> {
     const c = await this.get(id, ctx);
     if (c.status === 'archived') throw new ConflictError('Cannot activate an archived curriculum');
-    if (!(await this.repo.activate(id, c.programId, ctx)))
-      throw new NotFoundError('Curriculum not found');
+    try {
+      if (!(await this.repo.activate(id, c.programId, ctx)))
+        throw new NotFoundError('Curriculum not found');
+    } catch (err) {
+      // The partial-unique (programId, status:'active') index rejects a concurrent activation race.
+      throw asConflict(err, 'Another version was activated concurrently; please retry');
+    }
     return this.get(id, ctx);
   }
 

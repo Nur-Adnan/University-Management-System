@@ -9,6 +9,7 @@ import { StudentsModule } from '../students/students.module';
 import { Grade, GradeSchema } from './schemas/grade.schema';
 import { GradeRepository } from './grade.repository';
 import { GradingService } from './grading.service';
+import { AcademicHistoryService } from './academic-history.service';
 import { GradingController } from './grading.controller';
 
 /**
@@ -28,7 +29,7 @@ import { GradingController } from './grading.controller';
     EmployeesModule, // EmployeeService (User→Employee link)
   ],
   controllers: [GradingController],
-  providers: [GradeRepository, GradingService],
-  exports: [GradingService],
+  providers: [GradeRepository, GradingService, AcademicHistoryService],
+  exports: [GradingService, AcademicHistoryService],
 })
 export class GradingModule {}

@@ -51,12 +51,19 @@ import {
 } from '../offerings/schemas/section.schema';
 import { SectionRepository } from '../offerings/section.repository';
 import { SectionService } from '../offerings/section.service';
-import { Enrollment, EnrollmentSchema } from '../enrollment/schemas/enrollment.schema';
+import {
+  buildEnrollmentLockSchema,
+  ENROLLMENT_SCHEDULING_LOCK,
+  Enrollment,
+  EnrollmentSchema,
+} from '../enrollment/schemas/enrollment.schema';
 import { EnrollmentRepository } from '../enrollment/enrollment.repository';
 import { EnrollmentService } from '../enrollment/enrollment.service';
+import { PREREQUISITE_PORT } from '../enrollment/prerequisite.port';
 import { Grade, GradeSchema } from './schemas/grade.schema';
 import { GradeRepository } from './grade.repository';
 import { GradingService } from './grading.service';
+import { AcademicHistoryService } from './academic-history.service';
 
 /** Bare RepoContext used for setup + registrar/staff operations. */
 const ctx = { tenantId: 'system', campusId: null, userId: 'registrar-1' };
@@ -131,6 +138,11 @@ describe('GradingService', () => {
             collection: 'section_scheduling_locks',
           },
           { name: Enrollment.name, schema: EnrollmentSchema },
+          {
+            name: ENROLLMENT_SCHEDULING_LOCK,
+            schema: buildEnrollmentLockSchema(),
+            collection: 'enrollment_scheduling_locks',
+          },
           { name: Grade.name, schema: GradeSchema },
         ]),
       ],
@@ -157,6 +169,9 @@ describe('GradingService', () => {
         SectionService,
         EnrollmentService,
         GradingService,
+        AcademicHistoryService,
+        // Real wiring: enrollment enforces prerequisites via grading's academic-history read model.
+        { provide: PREREQUISITE_PORT, useExisting: AcademicHistoryService },
       ],
     }).compile();
     grading = moduleRef.get(GradingService);
@@ -193,7 +208,7 @@ describe('GradingService', () => {
   let seq = 0;
   const nextYear = () => 2030 + seq++;
 
-  async function makeCourse(credits: number): Promise<string> {
+  async function makeCourse(credits: number, prerequisites: string[] = []): Promise<string> {
     const n = seq++;
     const c = await courses.create(
       {
@@ -202,7 +217,7 @@ describe('GradingService', () => {
         credits,
         departmentId,
         isLab: false,
-        prerequisites: [],
+        prerequisites,
       },
       ctx,
     );
@@ -492,5 +507,32 @@ describe('GradingService', () => {
     expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
     const all = await grading.gradesForSection(g.sectionId, registrarScope);
     expect(all).toHaveLength(1);
+  });
+
+  it('gates re-enrollment on a passed prerequisite (full grading → enrollment loop)', async () => {
+    // Term 1: a student passes course A (published).
+    const t1 = await openTerm();
+    const courseA = await makeCourse(3);
+    const secA = await makeSection(courseA, t1);
+    const { studentId } = await makeStudent();
+    const eA = await enrollments.enroll(studentId, secA.sectionId, ctx);
+    await advanceToInProgress(t1);
+    await grading.submit(
+      { enrollmentId: String(eA._id), letter: 'B' },
+      facultyScope(secA.personId),
+    );
+    await grading.publishSection(secA.sectionId, registrarScope);
+
+    // Term 2: course B requires A. The student who passed A gets in via the real academic-history port;
+    // a fresh student who never took A is blocked.
+    const t2 = await openTerm();
+    const courseB = await makeCourse(3, [courseA]);
+    const secB = await makeSection(courseB, t2);
+    await expect(enrollments.enroll(studentId, secB.sectionId, ctx)).resolves.toBeTruthy();
+
+    const other = await makeStudent();
+    await expect(enrollments.enroll(other.studentId, secB.sectionId, ctx)).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
   });
 });

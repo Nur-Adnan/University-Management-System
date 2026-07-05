@@ -11,3 +11,4 @@ export * from './employee';
 export * from './section';
 export * from './enrollment';
 export * from './grade';
+export * from './billing';

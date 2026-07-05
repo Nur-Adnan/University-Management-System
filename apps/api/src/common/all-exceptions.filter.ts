@@ -50,7 +50,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
       });
     }
     if (body.statusCode >= 500) {
-      this.logger.error(`${req.method} ${req.path} -> ${body.statusCode}`, exception as Error);
+      // A driver/connection error can embed credentials in a URI (e.g. mongodb://user:pass@host) —
+      // strip that specific, concrete pattern before it reaches the server log (CLAUDE.md §8).
+      const err = exception as Error;
+      const sanitized = new Error(redactConnectionStrings(err?.message));
+      sanitized.name = err?.name ?? 'Error';
+      sanitized.stack = err?.stack ? redactConnectionStrings(err.stack) : undefined;
+      this.logger.error(`${req.method} ${req.path} -> ${body.statusCode}`, sanitized);
     }
 
     res.status(body.statusCode).json(body);
@@ -67,6 +73,12 @@ function toBody(exception: unknown): ErrorBody {
   }
   // Unknown error: never leak internals.
   return { statusCode: 500, code: 'INTERNAL', message: 'Internal server error' };
+}
+
+/** Strip embedded `user:pass@` credentials from a URI-shaped substring (e.g. a Mongo connection string). */
+function redactConnectionStrings(text: string | undefined): string {
+  if (!text) return '';
+  return text.replace(/:\/\/[^/\s:@]+:[^/\s@]+@/g, '://[redacted]@');
 }
 
 function codeFromStatus(status: number): string {

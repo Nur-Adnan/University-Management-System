@@ -1,8 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Schema as MongooseSchema } from 'mongoose';
 import { ENROLLMENT_STATUSES, type EnrollmentStatus, type ScheduleSlot } from '@ums/shared';
 import { applyBaseSchema } from '../../database/base.schema';
 import { uniqueWhenActive } from '../../database/mongoose.utils';
 import type { DocOf } from '../../database/types';
+
+/** Per-(student, term) serialization point for the credit-cap/schedule-overlap invariant. */
+export const ENROLLMENT_SCHEDULING_LOCK = 'EnrollmentSchedulingLock';
 
 export type EnrollmentDocument = DocOf<Enrollment>;
 
@@ -46,3 +50,22 @@ uniqueWhenActive(
 );
 EnrollmentSchema.index({ tenantId: 1, sectionId: 1, status: 1 });
 EnrollmentSchema.index({ tenantId: 1, studentId: 1, termId: 1, status: 1 });
+
+/**
+ * A tiny coordination doc per (tenant, student, term). Concurrent enroll attempts for the same
+ * student in the same term all `$inc` the same lock document inside their transaction, forcing a
+ * write-write conflict so the loser retries and re-reads the winner's committed enrollment before
+ * its own credit-cap / schedule-overlap check — the same pattern `SectionSchedulingLock` uses for
+ * room/instructor conflicts, applied to the student-level invariant (which touches no shared
+ * section document, so it would otherwise have no serialization point at all).
+ */
+export function buildEnrollmentLockSchema(): MongooseSchema {
+  const schema = new MongooseSchema({
+    tenantId: { type: String, required: true },
+    studentId: { type: String, required: true },
+    termId: { type: String, required: true },
+    seq: { type: Number, default: 0 },
+  });
+  schema.index({ tenantId: 1, studentId: 1, termId: 1 }, { unique: true });
+  return schema;
+}

@@ -22,6 +22,8 @@ import { PeopleModule } from './people/people.module';
 import { StudentsModule } from './students/students.module';
 import { EnrollmentModule } from './enrollment/enrollment.module';
 import { GradingModule } from './grading/grading.module';
+import { PrerequisiteModule } from './grading/prerequisite.module';
+import { BillingModule } from './billing/billing.module';
 import { TermService } from './calendar/term.service';
 import { CourseService } from './catalog/course.service';
 import { EmployeeService } from './employees/employee.service';
@@ -36,6 +38,7 @@ import { StudentService, type StudentScope } from './students/student.service';
 import { SectionService } from './offerings/section.service';
 import { EnrollmentService } from './enrollment/enrollment.service';
 import { GradingService } from './grading/grading.service';
+import { BillingService } from './billing/billing.service';
 
 /** Lean module for seeding: SIS modules + DB only — no guards, throttler, audit, or realtime gateway. */
 @Module({
@@ -51,6 +54,8 @@ import { GradingService } from './grading/grading.service';
     OfferingsModule,
     EnrollmentModule,
     GradingModule,
+    PrerequisiteModule,
+    BillingModule,
   ],
 })
 class SeedModule {}
@@ -72,6 +77,8 @@ const SIS_COLLECTIONS = [
   'section_scheduling_locks',
   'enrollments',
   'grades',
+  'invoices',
+  'payments',
 ];
 
 async function main(): Promise<void> {
@@ -104,6 +111,7 @@ async function main(): Promise<void> {
   const sections = app.get(SectionService);
   const enrollmentsService = app.get(EnrollmentService);
   const grading = app.get(GradingService);
+  const billing = app.get(BillingService);
 
   const eng = await faculties.create({ name: 'Engineering', code: 'ENG' }, scope);
   const cse = await departments.create(
@@ -268,8 +276,33 @@ async function main(): Promise<void> {
   }
   await grading.publishSection(String(section._id), scope);
 
+  // Bill every student for the term (tuition + lab fee); pay one in full, one partially, one not at all
+  // — exercising the invoice status lifecycle. Invoicing only: no GL, no payment-gateway integration.
+  const invoiceInput = (studentId: string) => ({
+    studentId,
+    termId: String(term._id),
+    dueDate: new Date('2026-10-01'),
+    lineItems: [
+      { description: 'Tuition (CS101)', amountCents: 50_000 },
+      { description: 'Lab fee', amountCents: 2_500 },
+    ],
+  });
+  const invoices = await Promise.all(
+    studentIds.map((id) => billing.createInvoice(invoiceInput(id), scope)),
+  );
+  await billing.recordPayment(
+    String(invoices[0]!._id),
+    { amountCents: 52_500, method: 'bank_transfer', idempotencyKey: 'seed-payment-1' },
+    scope,
+  );
+  await billing.recordPayment(
+    String(invoices[1]!._id),
+    { amountCents: 20_000, method: 'cash', idempotencyKey: 'seed-payment-2' },
+    scope,
+  );
+
   console.log(
-    'Seed complete: 1 faculty, 1 dept, 1 program, 1 curriculum (active), 1 term (InProgress), 4 courses, 1 instructor, 3 students, 1 section, 3 enrollments, 3 published grades.',
+    'Seed complete: 1 faculty, 1 dept, 1 program, 1 curriculum (active), 1 term (InProgress), 4 courses, 1 instructor, 3 students, 1 section, 3 enrollments, 3 published grades, 3 invoices (1 paid, 1 partially_paid, 1 issued).',
   );
   // Force exit: the realtime gateway can keep the application context alive past close().
   await app.close().catch(() => undefined);

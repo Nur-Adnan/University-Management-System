@@ -4,7 +4,12 @@ import { CalendarModule } from '../calendar/calendar.module';
 import { CatalogModule } from '../catalog/catalog.module';
 import { OfferingsModule } from '../offerings/offerings.module';
 import { StudentsModule } from '../students/students.module';
-import { Enrollment, EnrollmentSchema } from './schemas/enrollment.schema';
+import {
+  buildEnrollmentLockSchema,
+  ENROLLMENT_SCHEDULING_LOCK,
+  Enrollment,
+  EnrollmentSchema,
+} from './schemas/enrollment.schema';
 import { EnrollmentRepository } from './enrollment.repository';
 import { EnrollmentService } from './enrollment.service';
 import { EnrollmentController } from './enrollment.controller';
@@ -15,7 +20,14 @@ import { EnrollmentController } from './enrollment.controller';
  */
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Enrollment.name, schema: EnrollmentSchema }]),
+    MongooseModule.forFeature([
+      { name: Enrollment.name, schema: EnrollmentSchema },
+      {
+        name: ENROLLMENT_SCHEDULING_LOCK,
+        schema: buildEnrollmentLockSchema(),
+        collection: 'enrollment_scheduling_locks',
+      },
+    ]),
     StudentsModule, // StudentService (getInternal, findByPersonId)
     OfferingsModule, // SectionService (get, reserveSeat, releaseSeat)
     CatalogModule, // CourseService (credits)
