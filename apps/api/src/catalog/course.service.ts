@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { ClientSession } from 'mongoose';
 import {
   NotFoundError,
   ValidationError,
@@ -56,8 +57,23 @@ export class CourseService {
   }
 
   async update(id: string, input: CourseUpdate, ctx: RepoContext): Promise<CourseDocument> {
+    // A prerequisite change spans multiple course docs, so serialize it under the graph lock and
+    // re-run the acyclicity DFS against committed state — otherwise two mutually-referencing edges
+    // could race in and form a cycle. Non-prerequisite patches touch only this doc: no lock needed.
+    if (input.prerequisites) {
+      return this.repo.withGraphLock(ctx, async (session) => {
+        const c = await this.repo.findByIdInSession(id, ctx, session);
+        if (!c) throw new NotFoundError('Course not found');
+        await this.assertAcyclic(id, input.prerequisites!, ctx, session);
+        Object.assign(c, input);
+        try {
+          return await c.save({ session });
+        } catch (err) {
+          throw asConflict(err, 'Course was modified concurrently; please retry');
+        }
+      });
+    }
     const c = await this.get(id, ctx);
-    if (input.prerequisites) await this.assertAcyclic(id, input.prerequisites, ctx);
     Object.assign(c, input);
     try {
       return await c.save();
@@ -79,6 +95,7 @@ export class CourseService {
     courseId: string,
     prereqIds: string[],
     ctx: RepoContext,
+    session?: ClientSession,
   ): Promise<void> {
     const visited = new Set<string>();
     const stack = [...prereqIds];
@@ -89,7 +106,10 @@ export class CourseService {
       }
       if (visited.has(current)) continue;
       visited.add(current);
-      const course = await this.repo.findById(current, ctx);
+      // In the graph lock (update), read via the session so committed edges are visible.
+      const course = session
+        ? await this.repo.findByIdInSession(current, ctx, session)
+        : await this.repo.findById(current, ctx);
       if (!course)
         throw new ValidationError(`prerequisite ${current} does not reference an existing course`);
       stack.push(...course.prerequisites);

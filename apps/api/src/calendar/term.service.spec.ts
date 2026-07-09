@@ -84,6 +84,14 @@ describe('TermService', () => {
     });
   });
 
+  it('rejects an update that inverts a date ordering against stored values', async () => {
+    const t = await service.create(termInput(2032), ctx);
+    // Patch only endDate to before the untouched stored startDate — create would have rejected this.
+    await expect(
+      service.update(String(t._id), { endDate: new Date('2000-01-01') }, ctx),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
   it('does not double-create the same term under a concurrent race (unique index)', async () => {
     const results = await Promise.allSettled(
       Array.from({ length: 4 }, () => service.create(termInput(2031, 'Spring'), ctx)),

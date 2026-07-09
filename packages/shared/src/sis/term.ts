@@ -26,20 +26,44 @@ const fields = {
   addDropEnd: z.coerce.date(),
 };
 
+/** The cross-field date orderings a coherent term calendar must satisfy: earlier < later. */
+const DATE_ORDERINGS = [
+  ['startDate', 'endDate'],
+  ['registrationStart', 'registrationEnd'],
+  ['addDropStart', 'addDropEnd'],
+] as const;
+
+type TermDateField = (typeof DATE_ORDERINGS)[number][number];
+
+/**
+ * First cross-field date-ordering violation in a (possibly partial) set of term dates, or null.
+ * A pair is checked only when both endpoints are present, so it validates a full create and a
+ * partial patch merged onto stored values alike (a single-field patch can still invert an ordering
+ * against the untouched stored value — the service runs this on the merged result). Single source of
+ * truth shared by `termCreateSchema` and `TermService.update`.
+ */
+export function termDateOrderingError(d: Partial<Record<TermDateField, Date>>): string | null {
+  for (const [earlier, later] of DATE_ORDERINGS) {
+    const a = d[earlier];
+    const b = d[later];
+    if (a && b && !(a < b)) return `${earlier} must be before ${later}`;
+  }
+  return null;
+}
+
 export const termCreateSchema = z
   .object(fields)
   .strict()
-  .refine((d) => d.startDate < d.endDate, {
-    message: 'startDate must be before endDate',
-    path: ['endDate'],
-  })
-  .refine((d) => d.registrationStart < d.registrationEnd, {
-    message: 'registrationStart must be before registrationEnd',
-    path: ['registrationEnd'],
-  })
-  .refine((d) => d.addDropStart < d.addDropEnd, {
-    message: 'addDropStart must be before addDropEnd',
-    path: ['addDropEnd'],
+  .superRefine((d, ctx) => {
+    for (const [earlier, later] of DATE_ORDERINGS) {
+      if (!(d[earlier] < d[later])) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${earlier} must be before ${later}`,
+          path: [later],
+        });
+      }
+    }
   });
 
 export const termUpdateSchema = z

@@ -8,7 +8,12 @@ import { buildStatusEventSchema } from '../database/status-event.schema';
 import { Term, TermSchema } from '../calendar/schemas/term.schema';
 import { TermRepository } from '../calendar/term.repository';
 import { TermService } from '../calendar/term.service';
-import { Course, CourseSchema } from '../catalog/schemas/course.schema';
+import {
+  COURSE_PREREQ_LOCK,
+  Course,
+  CourseSchema,
+  buildCoursePrereqLockSchema,
+} from '../catalog/schemas/course.schema';
 import { CourseRepository } from '../catalog/course.repository';
 import { CourseService } from '../catalog/course.service';
 import { Department, DepartmentSchema, Faculty, FacultySchema } from '../org/org.schemas';
@@ -95,6 +100,7 @@ describe('EnrollmentService', () => {
           { name: Department.name, schema: DepartmentSchema },
           { name: Program.name, schema: ProgramSchema },
           { name: Course.name, schema: CourseSchema },
+          { name: COURSE_PREREQ_LOCK, schema: buildCoursePrereqLockSchema() },
           { name: Term.name, schema: TermSchema },
           { name: Person.name, schema: PersonSchema },
           { name: Employee.name, schema: EmployeeSchema },

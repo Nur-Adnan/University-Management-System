@@ -11,10 +11,12 @@ import { isoDate, objectIdSchema, shortText } from './common';
  * here is a staff-entered record that money was received (cash/bank transfer/other), not a live
  * money-movement flow.
  */
-export const lineItemSchema = z.object({
-  description: shortText,
-  amountCents: z.number().int().positive(),
-});
+export const lineItemSchema = z
+  .object({
+    description: shortText,
+    amountCents: z.number().int().positive(),
+  })
+  .strict();
 export type LineItem = z.infer<typeof lineItemSchema>;
 
 /** Sum of every line item's amountCents. Pure — the single source of truth for an invoice total. */

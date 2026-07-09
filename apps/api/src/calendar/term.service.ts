@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import {
   ConflictError,
   NotFoundError,
+  ValidationError,
+  termDateOrderingError,
   type PaginationQuery,
   type TermCreate,
   type TermStatus,
@@ -58,6 +60,10 @@ export class TermService {
   async update(id: string, input: TermUpdate, ctx: RepoContext): Promise<TermDocument> {
     const term = await this.get(id, ctx);
     Object.assign(term, input);
+    // Re-validate the merged dates: a single-field patch can invert an ordering against a stored
+    // value that create had enforced. termUpdateSchema alone can't see the untouched fields.
+    const orderingError = termDateOrderingError(term);
+    if (orderingError) throw new ValidationError(orderingError);
     return this.save(term);
   }
 
