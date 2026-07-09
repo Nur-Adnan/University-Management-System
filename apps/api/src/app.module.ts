@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { EventsGateway } from './events/events.gateway';
+import { EventsModule } from './events/events.module';
 import { validateEnv } from './config/env';
 import { DatabaseModule } from './database/database.module';
 import { AuditModule } from './audit/audit.module';
@@ -23,12 +24,15 @@ import { EnrollmentModule } from './enrollment/enrollment.module';
 import { GradingModule } from './grading/grading.module';
 import { PrerequisiteModule } from './grading/prerequisite.module';
 import { BillingModule } from './billing/billing.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, cache: true, validate: validateEnv }),
     // Rate limit before any DB work (the global AuthGuard provisions on first login).
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+    // Global in-process domain-event bus (producers emit, subscribers listen; no cross-module import).
+    EventsModule,
     DatabaseModule,
     AuditModule,
     IamModule,
@@ -49,6 +53,8 @@ import { BillingModule } from './billing/billing.module';
     PrerequisiteModule,
     // Billing / invoicing (Phase 5) — invoicing only; independent of enrollment/grading.
     BillingModule,
+    // In-app notifications — subscribes to domain events (grade.published) on the global bus.
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [

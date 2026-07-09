@@ -515,3 +515,51 @@ on the Employee/Student 1:1 person-link race (cosmetic).
 **114 tests** (shared 14 in 3 files, API 100 in 18 files — up from 108 before this pass),
 build/lint/typecheck green, seed smoke unaffected. No new module boundaries crossed; every fix stayed
 within the module that owned the bug.
+
+## Repo specifics (Phase 6 — In-app Notifications)
+
+`notifications` is the **highest** module (imports `students` for recipient resolution; nothing
+imports it). It also introduces the repo's first **domain-event backbone** and its first **web
+mutation**. Design spec: `docs/superpowers/specs/2026-07-10-notifications-design.md`. Scope is
+deliberately tight — persisted inbox generated from one event; realtime + broadcasts deferred.
+
+- **Domain-event bus (the §1 "thin wrapper").** `apps/api/src/events/domain-event-bus.ts` wraps one
+  Node stdlib `EventEmitter`, typed against a shared `DomainEventMap` (`@ums/shared`). A `@Global`
+  `EventsModule` provides it, so a producer needn't import it. `emit` is fire-and-forget; **`on`
+  wraps every subscriber in try/catch (+ `.catch` for async) so a subscriber failure can never
+  propagate into the publisher** — a notification that fails must not roll back the grade publish
+  that triggered it. This is the template for all future cross-module event effects; prefer it over a
+  direct service call when the effect is a side-channel (notify, index, denormalize), keep a direct
+  service call for a synchronous read/invariant.
+- **Producer = grading, decoupled.** `GradingService` injects the bus **`@Optional()`** (same pattern
+  as `PREREQUISITE_PORT` — grading still boots/tests standalone; absent bus → no emit). `publishSection`
+  snapshots the `submitted` grades **before** the flip, then emits `grade.published` **only when
+  `markSectionPublished` actually flipped > 0** — so a concurrent double-publish (loser flips 0) emits
+  nothing and produces no duplicate notifications. grading does **not** import `notifications`.
+- **Consumer = notifications.** `NotificationService` subscribes in `onModuleInit`, resolves
+  `studentId → personId` via a new lean `StudentService.personIdsByIds` (`$in`), and creates one
+  notification per student. Best-effort, **system-generated** (ctx `userId:'system'`, `tenantId` taken
+  from the event so it lands in the right tenant). Text is **rendered English snapshotted at creation**
+  (a notification is a historical record; i18n deferred with the rest of the web).
+- **Recipient key = `personId`** (not userId), consistent with every other self-scoped read
+  (`RequestContext.personId`). Schema `Notification { personId, type, title, body, link?, readAt }` +
+  base fields; indexes `{tenantId,personId,createdAt}` (inbox) and `{tenantId,personId,readAt}`
+  (unread count). `markRead` filters on `{_id, personId}` (not `readAt`) so `matchedCount`
+  distinguishes **404 (not yours / unknown)** from an idempotent already-read no-op.
+- **Permission `notification.read`** (added to `@ums/shared`) gates all four self-scoped routes
+  (`GET /notifications/me`, `.../unread-count`, `POST .../:id/read`, `POST .../read-all`); mutations
+  audited by the global interceptor. Granted to **Student only** for now (the sole v1 recipient) —
+  broaden when other roles get triggers. The route only ever exposes the caller's own inbox.
+- **Web:** an async `NotificationBell` (self-contained: re-derives context, so no page threads a
+  token — _ponytail: costs a second `/me` per page; thread the count down if latency matters_) +
+  `/notifications` inbox. Mark-read / mark-all-read are the repo's **first Next server actions**
+  (`app/notifications/actions.ts`, `'use server'`) — read the token via `getServerContext`, POST,
+  `revalidatePath`.
+- **Deferred (do NOT silently resolve):** realtime Socket.IO push + the WS JWT-auth + origin
+  allowlist the `EventsGateway` stub still demands; staff broadcasts/announcements; invoice/payment/
+  enrollment triggers; notification preferences / email / SMS channels / digests; notification-text
+  i18n. Multi-tenant: the event carries `tenantId`, but the handler's system context is otherwise
+  single-tenant-shaped (fine for v1).
+
+**123 tests** (shared 14, API 109 in 20 files — +3 event-bus, +5 notifications, +1 grading emit
+producer test), build/lint/typecheck green.

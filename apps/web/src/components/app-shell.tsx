@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import type { MeResponse, Permission } from '@ums/shared';
 import { LogoutButton } from '@/app/dashboard/logout-button';
+import { NotificationBell } from '@/components/notification-bell';
 
 const NAV: { href: string; label: string; perm: Permission }[] = [
   { href: '/courses', label: 'Courses', perm: 'course.read' },
@@ -40,6 +41,7 @@ export function AppShell({
           ))}
         </nav>
         <div className="flex items-center gap-3 text-sm text-zinc-500">
+          <NotificationBell />
           <span className="hidden sm:inline">{me.email}</span>
           <LogoutButton />
         </div>

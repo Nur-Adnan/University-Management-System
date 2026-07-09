@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   ConflictError,
   ForbiddenError,
@@ -18,6 +18,7 @@ import { SectionService } from '../offerings/section.service';
 import { StudentService } from '../students/student.service';
 import { EmployeeService } from '../employees/employee.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
+import { DomainEventBus } from '../events/domain-event-bus';
 import { GradeRepository } from './grade.repository';
 import { AcademicHistoryService } from './academic-history.service';
 import type { GradeDocument } from './schemas/grade.schema';
@@ -86,6 +87,9 @@ export class GradingService {
     private readonly students: StudentService,
     private readonly employees: EmployeeService,
     private readonly history: AcademicHistoryService,
+    // Optional so grading still boots/tests standalone (mirrors the PREREQUISITE_PORT pattern); the
+    // global EventsModule binds it in the full app. Absent → no domain events emitted.
+    @Optional() private readonly events?: DomainEventBus,
   ) {}
 
   /** Privileged roles act anywhere; otherwise the caller must be one of the section's instructors. */
@@ -147,7 +151,22 @@ export class GradingService {
   /** Registrar publishes a section's submitted grades — they become immutable and count toward GPA. */
   async publishSection(sectionId: string, ctx: RepoContext): Promise<GradeDocument[]> {
     await this.sections.get(sectionId, ctx); // 404 for an unknown/foreign section
-    await this.repo.markSectionPublished(sectionId, ctx);
+    // Snapshot who is being published now (identity + denormalized course/term) before the flip, so
+    // exactly the newly-published students can be notified.
+    const submitted = await this.repo.forSection(sectionId, ctx, 'submitted');
+    const publishedCount = await this.repo.markSectionPublished(sectionId, ctx);
+    // Emit only when this call actually published something: a concurrent double-publish flips 0 and
+    // stays silent, so subscribers never produce duplicate notifications.
+    if (publishedCount > 0 && submitted.length > 0) {
+      this.events?.emit('grade.published', {
+        tenantId: ctx.tenantId,
+        sectionId,
+        courseCode: submitted[0]!.courseCode,
+        courseTitle: submitted[0]!.courseTitle,
+        termName: submitted[0]!.termName,
+        studentIds: submitted.map((g) => g.studentId),
+      });
+    }
     return this.repo.forSection(sectionId, ctx, 'published');
   }
 

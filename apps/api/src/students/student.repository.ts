@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import type { StudentStanding, StudentStatus } from '@ums/shared';
 import { BaseRepository } from '../database/base.repository';
 import type { StatusEventDocument } from '../database/status-event.schema';
@@ -78,6 +78,17 @@ export class StudentRepository extends BaseRepository<StudentDocument> {
         .session(session)
         .exec();
     });
+  }
+
+  /** Map studentId -> personId for the given ids (missing / soft-deleted ids are simply absent). */
+  async personIdsByIds(ids: string[], ctx: RepoContext): Promise<Map<string, string>> {
+    const valid = ids.filter((id) => Types.ObjectId.isValid(id));
+    if (valid.length === 0) return new Map();
+    const rows = await this.model
+      .find(this.scope(ctx, { _id: { $in: valid } }))
+      .select('personId')
+      .exec();
+    return new Map(rows.map((r) => [String(r._id), r.personId]));
   }
 
   statusHistory(id: string, ctx: RepoContext): Promise<StatusEventDocument[]> {

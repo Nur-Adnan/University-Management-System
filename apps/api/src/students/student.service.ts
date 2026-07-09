@@ -98,6 +98,11 @@ export class StudentService {
     return this.people.namesByIds(personIds, ctx);
   }
 
+  /** Resolve studentId -> personId for a set of students. Cross-module read; caller authorizes itself. */
+  personIdsByIds(ids: string[], ctx: RepoContext): Promise<Map<string, string>> {
+    return this.repo.personIdsByIds(ids, ctx);
+  }
+
   statusHistory(id: string, ctx: RepoContext): Promise<StatusEventDocument[]> {
     return this.repo.statusHistory(id, ctx);
   }
