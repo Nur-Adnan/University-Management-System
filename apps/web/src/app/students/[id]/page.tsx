@@ -53,7 +53,7 @@ export default async function StudentProfilePage({ params }: { params: Promise<{
   }
 
   const { id } = await params;
-  const res = await apiGet<StudentDetail>(`/students/${id}`, ctx.token);
+  const res = await apiGet<StudentDetail>(`/students/${encodeURIComponent(id)}`, ctx.token);
 
   if (!res.ok || !res.data) {
     // The API returns 404 for both "missing" and "not yours" (own-profile scope) — don't leak which.

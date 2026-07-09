@@ -26,7 +26,8 @@ export abstract class BaseRepository<TDoc extends BaseDocument> {
   /** tenant + soft-delete scope, merged with an optional extra filter. */
   protected scope(ctx: RepoContext, extra?: QueryFilter<TDoc>): QueryFilter<TDoc> {
     // ponytail: campus is not auto-filtered here — a campus-scoped role adds it in its service.
-    return { tenantId: ctx.tenantId, deletedAt: null, ...(extra ?? {}) } as QueryFilter<TDoc>;
+    // Guards spread LAST so a caller filter can never override tenant isolation / soft-delete scope.
+    return { ...(extra ?? {}), tenantId: ctx.tenantId, deletedAt: null } as QueryFilter<TDoc>;
   }
 
   findById(id: string, ctx: RepoContext): Promise<TDoc | null> {

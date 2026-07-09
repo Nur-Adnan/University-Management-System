@@ -515,3 +515,51 @@ on the Employee/Student 1:1 person-link race (cosmetic).
 **114 tests** (shared 14 in 3 files, API 100 in 18 files — up from 108 before this pass),
 build/lint/typecheck green, seed smoke unaffected. No new module boundaries crossed; every fix stayed
 within the module that owned the bug.
+
+## Second independent audit pass (post-billing)
+
+A fresh cold review of the whole tree by nine area-scoped agents (each mapped one bounded context,
+then every flagged concern was adversarially verified, default-refute). It confirmed the prior pass
+held — no new Critical/Warning-tier reachable bugs in the core invariants — and surfaced three **Low**
+findings, all fixed test-first, plus three cheap boundary hardenings:
+
+- **Catalog: concurrent course updates could form a prerequisite cycle.** `CourseService.update` ran
+  the acyclicity DFS then `save()` on a single doc with only optimistic concurrency; two updates to
+  mutually-referencing courses (A→B, B→A) each read the other's still-empty prerequisites and both
+  committed a cycle — the same multi-document write-skew fixed elsewhere (section/curriculum locks),
+  and enrollment explicitly trusts this invariant (`enrollment.service.ts` prerequisite gate).
+  **Fixed** with the established template: a per-tenant `course_prereq_locks` doc `$inc`ed first
+  inside a transaction (`CourseRepository.withGraphLock`), the DFS re-run against committed state via
+  a session-aware read; the loser retries, re-reads the winner's edge, and is rejected with the cycle
+  `ValidationError`. Prerequisite edits are rare admin ops, so a graph-wide (per-tenant) lock is the
+  right ceiling. Concurrency race test ships (exactly one of two racing edges survives, run 3×).
+- **Calendar: `Term.update` dropped the cross-field date-ordering validation that create enforces.**
+  `termUpdateSchema` is a bare `.partial().strict()` with no refinements, so a `term.manage` caller
+  could PATCH a term into an incoherent window (endDate before startDate, etc.) — and a single-field
+  patch can invert an ordering against untouched stored values, which a schema-level refine can't see.
+  **Fixed** by factoring the three orderings into one shared source of truth (`termDateOrderingError`,
+  driving both `termCreateSchema`'s superRefine and the service) and re-validating the **merged**
+  dates in `TermService.update`. Low because every enforced calendar invariant gates on `Term.status`,
+  not the raw dates.
+- **Web: `getServerContext` `/me` fetch was unguarded** — an unreachable API threw through render and
+  500'd every protected page (there is no `error.tsx`). **Fixed** with a try/catch degrading to
+  `unauthenticated`, mirroring `apiGet`.
+
+Cheaper boundary hardenings (no test where behavior was already correct): `lineItemSchema` is now
+`.strict()` (unknown fields on a money line item no longer silently stripped — tested);
+`BaseRepository.scope()` spreads the caller filter **before** the tenant/`deletedAt` guards so a
+future caller can never override tenant isolation; the `students/[id]` web route param is
+`encodeURIComponent`d.
+
+**Reviewed and deliberately left** (documented, not silently resolved): `GET /enrollments/me` returns
+all-time `enrolled` rows (never archived at term close) unpaginated — each row is accurate and
+term-tagged, so it's a modeling/pagination question, not a correctness bug (needs a "current term"
+notion to fix well); i18n (EN/BN) is still not wired on the web (whole workstream, not a drive-by);
+`User.email` is not indexed and the contract's claim it is is stale — but email is never queried
+(provisioning is by `supabaseId`, and an email lookup is itself a STOP-and-ask), so adding the index
+would be speculative; audit-diff enrichment and 401-audit remain the same deliberate deferrals as the
+first pass.
+
+**124 tests** (shared 22 in 4 files, API 102 in 18 files — up from 114), build/lint/typecheck green.
+Every fix stayed within the module that owned the bug; the only cross-cutting change is the
+`scope()` guard-ordering hardening in the shared base repository.
