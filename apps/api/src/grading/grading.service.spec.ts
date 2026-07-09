@@ -3,7 +3,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { MongooseModule, getModelToken } from '@nestjs/mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
-import type { Role, ScheduleSlot } from '@ums/shared';
+import type { GradePublishedEvent, Role, ScheduleSlot } from '@ums/shared';
 import { buildStatusEventSchema } from '../database/status-event.schema';
 import { Term, TermSchema } from '../calendar/schemas/term.schema';
 import { TermRepository } from '../calendar/term.repository';
@@ -60,6 +60,7 @@ import {
 import { EnrollmentRepository } from '../enrollment/enrollment.repository';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { PREREQUISITE_PORT } from '../enrollment/prerequisite.port';
+import { DomainEventBus } from '../events/domain-event-bus';
 import { Grade, GradeSchema } from './schemas/grade.schema';
 import { GradeRepository } from './grade.repository';
 import { GradingService } from './grading.service';
@@ -85,6 +86,7 @@ describe('GradingService', () => {
   let people: PersonService;
   let employees: EmployeeService;
   let terms: TermService;
+  let bus: DomainEventBus;
   let departmentId: string;
   let programId: string;
 
@@ -170,6 +172,7 @@ describe('GradingService', () => {
         EnrollmentService,
         GradingService,
         AcademicHistoryService,
+        DomainEventBus,
         // Real wiring: enrollment enforces prerequisites via grading's academic-history read model.
         { provide: PREREQUISITE_PORT, useExisting: AcademicHistoryService },
       ],
@@ -182,6 +185,7 @@ describe('GradingService', () => {
     people = moduleRef.get(PersonService);
     employees = moduleRef.get(EmployeeService);
     terms = moduleRef.get(TermService);
+    bus = moduleRef.get(DomainEventBus);
     await moduleRef.get<Model<unknown>>(getModelToken(Grade.name)).syncIndexes();
     await moduleRef.get<Model<unknown>>(getModelToken(Enrollment.name)).syncIndexes();
     await moduleRef.get<Model<unknown>>(getModelToken(Section.name)).syncIndexes();
@@ -413,6 +417,33 @@ describe('GradingService', () => {
       expect(grade.status).toBe('published');
       expect(grade.publishedAt).toBeTruthy();
     }
+  });
+
+  it('emits grade.published for the newly-published students, and stays silent on a re-publish', async () => {
+    const termId = await openTerm();
+    const courseId = await makeCourse(3);
+    const { sectionId, personId } = await makeSection(courseId, termId);
+    const a = await makeStudent();
+    const b = await makeStudent();
+    const ea = await enrollments.enroll(a.studentId, sectionId, ctx);
+    const eb = await enrollments.enroll(b.studentId, sectionId, ctx);
+    await advanceToInProgress(termId);
+    await grading.submit({ enrollmentId: String(ea._id), letter: 'A' }, facultyScope(personId));
+    await grading.submit({ enrollmentId: String(eb._id), letter: 'B' }, facultyScope(personId));
+
+    const seen: GradePublishedEvent[] = [];
+    bus.on('grade.published', (e) => {
+      if (e.sectionId === sectionId) seen.push(e);
+    });
+
+    await grading.publishSection(sectionId, registrarScope);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.courseCode).toBeTruthy();
+    expect([...seen[0]!.studentIds].sort()).toEqual([a.studentId, b.studentId].sort());
+
+    // Re-publishing the same section flips 0 grades, so no second event fires.
+    await grading.publishSection(sectionId, registrarScope);
+    expect(seen).toHaveLength(1);
   });
 
   it('makes a published grade immutable (no re-submit)', async () => {

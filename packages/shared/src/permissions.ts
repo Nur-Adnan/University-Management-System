@@ -40,6 +40,7 @@ export const PERMISSIONS = [
   'section.manage',
   'enrollment.read',
   'enrollment.manage',
+  'notification.read',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -128,6 +129,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'term.read',
     'grade.read',
     'invoice.read',
+    'notification.read',
   ],
   Parent: ['student.read', 'invoice.read'],
   Applicant: [],

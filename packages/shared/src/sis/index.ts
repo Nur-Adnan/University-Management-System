@@ -12,3 +12,4 @@ export * from './section';
 export * from './enrollment';
 export * from './grade';
 export * from './billing';
+export * from './notification';
